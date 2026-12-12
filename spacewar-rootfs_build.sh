@@ -290,6 +290,23 @@ else
         fi
         [[ "$(git -C "$VIBEOS_SOURCE_DIR" describe --tags --exact-match 2>/dev/null || true)" == "$VIBEOS_TAG" ]] \
             || fail "Cached VibeOS source is not the expected tag $VIBEOS_TAG: $VIBEOS_SOURCE_DIR"
+        if [[ "$HOST_ARCH" == "aarch64" ]]; then
+            python3 - "$VIBEOS_SOURCE_DIR/image/build-chroot.sh" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+guard = '[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] ||'
+native_guard = '[ "$(uname -m)" = aarch64 ] || ' + guard
+if source.count(native_guard) == 1:
+    pass
+elif source.count(guard) == 1:
+    path.write_text(source.replace(guard, native_guard, 1))
+else:
+    raise SystemExit(f"Unexpected qemu binfmt guard in {path}; refusing an unreviewed source edit")
+PY
+        fi
 
         echo "🔨 Building GNOME Shell mobile from VibeOS ${VIBEOS_TAG} source (this may take hours)..."
         mkdir -p "$VIBEOS_BUILD_OUT/work" "$VIBEOS_BUILD_OUT/debs"

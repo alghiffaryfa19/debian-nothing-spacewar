@@ -46,12 +46,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             debootstrap curl wget gnupg ca-certificates \
-            mmdebstrap qemu-user-static binfmt-support bubblewrap git patch \
+            mmdebstrap bubblewrap git patch \
             e2fsprogs util-linux android-sdk-libsparse-utils mkbootimg \
             libarchive-tools zstd xz-utils erofs-utils attr fakeroot \
             aapt apksigner default-jre-headless build-essential pkg-config
-          sudo update-binfmts --enable qemu-aarch64
-          test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.93.0 --profile minimal
           else
