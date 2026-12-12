@@ -25,7 +25,7 @@ on:
 
 jobs:
   build-rootfs:
-    name: "🏗️ Build Debian Forky (Denial + Droidloom + GApps)"
+    name: "🏗️ Build Debian Forky (VibeOS + Droidloom + GApps)"
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     permissions:
@@ -46,9 +46,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             debootstrap curl wget gnupg ca-certificates \
+            mmdebstrap qemu-user-static binfmt-support bubblewrap git patch \
             e2fsprogs util-linux android-sdk-libsparse-utils mkbootimg \
             libarchive-tools zstd xz-utils erofs-utils attr fakeroot \
             aapt apksigner default-jre-headless build-essential pkg-config
+          sudo update-binfmts --enable qemu-aarch64
+          test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.93.0 --profile minimal
           else
@@ -130,7 +133,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: rootfs-${{ github.run_number }}-${{ github.event.inputs.kernel_version || '7.2' }}
-          name: "Debian Forky (Denial + Droidloom + GApps) for Nothing Phone (1) - #${{ github.run_number }}"
+          name: "Debian Forky (VibeOS + Droidloom + GApps) for Nothing Phone (1) - #${{ github.run_number }}"
           body: |
             🐧 **Debian Forky (`arm64`) Single-Boot (`userdata`) for Nothing Phone (1) (`spacewar`)**
 
@@ -138,7 +141,7 @@ jobs:
             - **Distribution**: Debian `forky` (`arm64`)
             - **Boot Mode**: Single-boot on `userdata` (`x-systemd.growfs` auto-expand on first boot)
             - **Boot Image**: Built with `spacewar-mkbootimg` (`Image.gz-dtb` + header v2, referenced from `arch-nothing-spacewar`)
-            - **Desktop Environment**: [Denial WM](https://denialwm.org) (`DENIAL_SHELL_PROFILE=mobile`, SDDM autologin)
+            - **Desktop Environment**: [VibeOS](https://github.com/pulpoff/vibeos) (`vibeos` session, GDM autologin)
             - **Android Runtime**: [Droidloom](https://github.com/denialwm/droidloom) (`aarch64`) + **LiteGapps Android 17 / API 37** pre-injected at `/usr/lib/droidloom/addons/gapps`
             - **Default Credentials**:
               - User: `user` / `147258` (autologin enabled)
