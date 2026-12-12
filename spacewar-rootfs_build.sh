@@ -4,13 +4,15 @@ set -euo pipefail
 # ==============================================================================
 # Nothing Phone (1) (spacewar) - Debian Forky Single-Boot (userdata) Builder
 # Reference boot image & hardware integration: /home/fauzan/apps/arch-nothing-spacewar
-# Desktop Environment: Denial WM (https://install.denialwm.org)
+# Desktop Environment: VibeOS (https://github.com/pulpoff/vibeos)
 # Android Runtime: Droidloom aarch64 + LiteGapps (Android 17 / API 37)
 # ==============================================================================
 
 REPO_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 DISTRO_SUITE="${DISTRO_SUITE:-forky}"
 DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://deb.debian.org/debian/}"
+VIBEOS_VERSION="${VIBEOS_VERSION:-0.1.9}"
+VIBEOS_MOBILE_SHELL_DEB="${VIBEOS_MOBILE_SHELL_DEB:-}"
 FILESYSTEM_UUID="${FILESYSTEM_UUID:-ee8d3593-59b1-480e-a3b6-4fefb17ee7d8}"
 HOSTNAME="${HOSTNAME:-spacewar}"
 USERNAME="${USERNAME:-user}"
@@ -33,7 +35,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
     fail "Please run this script as root (sudo bash $0)"
 fi
 
-for tool in debootstrap curl gpg sha256sum mkfs.ext4 e2fsck blkid bsdtar zstd xz; do
+for tool in debootstrap curl gpg gpgv sha256sum mkfs.ext4 e2fsck blkid bsdtar zstd xz python3; do
     command -v "$tool" >/dev/null 2>&1 || fail "Missing required host tool: $tool"
 done
 
@@ -58,7 +60,7 @@ mkdir -p "$ROOTFS"
 echo "======================================================================"
 echo "🚀 Building Debian ${DISTRO_SUITE} (arm64) Single-Boot (userdata)"
 echo "   UUID       : ${FILESYSTEM_UUID}"
-echo "   DE         : Denial WM"
+echo "   DE         : VibeOS ${VIBEOS_VERSION}"
 echo "   Droidloom  : ${ENABLE_DROIDLOOM} (GApps: ${ENABLE_GAPPS})"
 echo "   Output Dir : ${OUTPUT_DIR}"
 echo "======================================================================"
@@ -99,7 +101,7 @@ chmod +x "$ROOTFS/usr/sbin/policy-rc.d"
 
 # ==============================================================================
 # 2. Setup Mobian Repository & Install Mobian Base + Hardware Dependencies
-#    (Without Mobian DE — Denial WM is used as the desktop environment)
+#    (Without Mobian DE — VibeOS is installed in its own section)
 # ==============================================================================
 echo "📦 Setting up Mobian (${DISTRO_SUITE}) repository and installing mobian-base..."
 chroot "$ROOTFS" apt-get update
@@ -136,7 +138,7 @@ DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" apt-get install -y \
     tar zstd xz-utils libarchive-tools erofs-utils attr fakeroot \
     alsa-ucm-conf bluez blueman power-profiles-daemon avahi-daemon \
     modemmanager libqmi-utils libmbim-utils qrtr-tools rmtfs tqftpserv \
-    sddm qt6-wayland fcitx5 foot firefox-esr git
+    gdm3 gnome-session gnome-shell foot firefox-esr git
 
 # Compatibility symlink for Droidloom's /usr/bin/runuser calls on Debian
 chroot "$ROOTFS" bash -c '
@@ -193,50 +195,132 @@ if [[ -f "$ROOTFS/usr/lib/systemd/system/rmtfs.service" ]]; then
 fi
 
 # ==============================================================================
-# 4. Install Denial Desktop Environment
+# 4. Install VibeOS Desktop Environment
 # ==============================================================================
-echo "🖥️ Setting up Denial repository and installing Denial WM..."
-DENIAL_SIGNING_KEY="AE4108FA5E91E26BE0EE331E0F5B3AD16E023091"
-DENIAL_KEY_URL="https://packages.denialwm.org/denial-repo-key.asc"
+echo "🖥️ Downloading VibeOS ${VIBEOS_VERSION} release packages..."
+VIBEOS_CACHE="$WORK_DIR/cache/vibeos"
+VIBEOS_RELEASE_DIR="$VIBEOS_CACHE/release-v${VIBEOS_VERSION}"
+VIBEOS_SOURCE_DIR="$VIBEOS_CACHE/source-v${VIBEOS_VERSION}"
+VIBEOS_BUILD_OUT="$VIBEOS_CACHE/build-v${VIBEOS_VERSION}"
+VIBEOS_DEB_DIR="$VIBEOS_CACHE/debs-v${VIBEOS_VERSION}"
+VIBEOS_TAG="v${VIBEOS_VERSION}"
+VIBEOS_SIGNING_KEY="0802501073FAFEACCFF5B808FF24188181F782CB"
+VIBEOS_MOBILE_SHELL_VERSION="51.1.mobile.22-1+vibeos1"
 
-install -d -m 0755 "$ROOTFS/etc/apt/keyrings" "$ROOTFS/etc/apt/sources.list.d"
-curl --proto '=https' --tlsv1.2 -fsSL "$DENIAL_KEY_URL" -o "$ROOTFS/etc/apt/keyrings/denial.asc"
-chmod 0644 "$ROOTFS/etc/apt/keyrings/denial.asc"
+install -d -m 0755 "$VIBEOS_RELEASE_DIR" "$VIBEOS_DEB_DIR"
+release_json=$(curl --proto '=https' --tlsv1.2 -fsSL \
+    "https://api.github.com/repos/pulpoff/vibeos/releases/tags/${VIBEOS_TAG}") \
+    || fail "Could not fetch VibeOS GitHub release ${VIBEOS_TAG}"
 
-actual_fpr=$(gpg --batch --show-keys --with-colons --fingerprint "$ROOTFS/etc/apt/keyrings/denial.asc" \
+while IFS=$'\t' read -r asset_name asset_url; do
+    [[ -n "$asset_name" ]] || continue
+    curl --proto '=https' --tlsv1.2 -fsSL "$asset_url" -o "$VIBEOS_RELEASE_DIR/$asset_name" \
+        || fail "Could not download VibeOS release asset: $asset_name"
+done < <(python3 -c '
+import json, sys
+
+excluded = {
+    "vibeos-devd", "vibeos-sdk", "vibeos-sdk-templates", "vibeos-navi",
+    "vibeos-dictate", "vibeos-dictate-de", "vibeos-dictate-en",
+    "vibeos-dictate-es", "vibeos-dictate-fr", "vibeos-dictate-it",
+    "vibeos-dictate-ru", "vibeos-dictate-moonshine", "vibeos-dictate-vosk",
+    "vibeos-dictate-voice-en",
+}
+prefixes = ("vibeos", "fonts-vibeos", "libvibeos", "libspongy", "libtonal")
+extra = {"gnome-shell-extension-vibeos", "gir1.2-mutter-51", "gir1.2-spongy-1",
+         "libmutter-51-0", "mutter-common", "mutter-common-bin", "sim-apn"}
+for asset in json.load(sys.stdin)["assets"]:
+    name = asset["name"]
+    if not name.endswith(".deb"):
+        continue
+    package = name.split("_", 1)[0]
+    if package in excluded or package.endswith("-dev"):
+        continue
+    if package in extra or package.startswith(prefixes):
+        print(name + "\t" + asset["browser_download_url"])
+' <<<"$release_json")
+
+for required_asset in SHA256SUMS SHA256SUMS.asc vibeos-archive-keyring_"${VIBEOS_VERSION}"_all.deb; do
+    [[ -s "$VIBEOS_RELEASE_DIR/$required_asset" ]] || \
+        curl --proto '=https' --tlsv1.2 -fsSL \
+            "https://github.com/pulpoff/vibeos/releases/download/${VIBEOS_TAG}/${required_asset}" \
+            -o "$VIBEOS_RELEASE_DIR/$required_asset" \
+            || fail "Could not download VibeOS release verification asset: $required_asset"
+done
+
+keyring_root="$VIBEOS_CACHE/keyring-v${VIBEOS_VERSION}"
+rm -rf "$keyring_root"
+mkdir -p "$keyring_root"
+dpkg-deb -x "$VIBEOS_RELEASE_DIR/vibeos-archive-keyring_${VIBEOS_VERSION}_all.deb" "$keyring_root"
+VIBEOS_KEYRING=$(find "$keyring_root/usr/share/keyrings" -type f -name '*.gpg' -print -quit)
+[[ -n "$VIBEOS_KEYRING" ]] || fail "VibeOS archive keyring was not found in its keyring package"
+actual_fpr=$(gpg --batch --show-keys --with-colons --fingerprint "$VIBEOS_KEYRING" \
     | awk -F: '$1 == "fpr" { print toupper($10); exit }')
-[[ "$actual_fpr" == "$DENIAL_SIGNING_KEY" ]] || fail "Denial signing key fingerprint mismatch: got $actual_fpr"
+[[ "$actual_fpr" == "$VIBEOS_SIGNING_KEY" ]] || fail "VibeOS signing key fingerprint mismatch: got $actual_fpr"
+gpgv --keyring "$VIBEOS_KEYRING" "$VIBEOS_RELEASE_DIR/SHA256SUMS.asc" "$VIBEOS_RELEASE_DIR/SHA256SUMS" \
+    || fail "VibeOS release checksum signature is invalid"
 
-# Debian Forky uses the Denial trixie apt repository as defined by https://install.denialwm.org
-cat > "$ROOTFS/etc/apt/sources.list.d/denial.sources" <<'EOF'
-Types: deb
-URIs: https://packages.denialwm.org/apt
-Suites: trixie
-Components: main
-Architectures: arm64
-Signed-By: /etc/apt/keyrings/denial.asc
-EOF
-chmod 0644 "$ROOTFS/etc/apt/sources.list.d/denial.sources"
+shopt -s nullglob
+vibeos_debs=("$VIBEOS_RELEASE_DIR"/*.deb)
+(( ${#vibeos_debs[@]} > 1 )) || fail "No VibeOS runtime .deb packages found in release ${VIBEOS_TAG}"
+for package_file in "${vibeos_debs[@]}"; do
+    package_name=${package_file##*/}
+    grep -Fq "  $package_name" "$VIBEOS_RELEASE_DIR/SHA256SUMS" \
+        || fail "VibeOS release checksum is missing for $package_name"
+done
+(cd "$VIBEOS_RELEASE_DIR" && sha256sum --ignore-missing -c SHA256SUMS) \
+    || fail "VibeOS release package checksum verification failed"
+rm -f "$VIBEOS_DEB_DIR"/*.deb
+cp -f "${vibeos_debs[@]}" "$VIBEOS_DEB_DIR/"
 
-# Run the official Denial installer script in a pseudo-terminal to verify configuration, then install denial
-chroot "$ROOTFS" bash -c '
-script -q -e -c "printf \"y\n\" | sh -c \"\$(curl -fsSL https://install.denialwm.org)\"" /dev/null || true
-sudo apt update && sudo apt install -y denial
+if [[ -n "$VIBEOS_MOBILE_SHELL_DEB" ]]; then
+    [[ -f "$VIBEOS_MOBILE_SHELL_DEB" ]] || fail "VIBEOS_MOBILE_SHELL_DEB not found: $VIBEOS_MOBILE_SHELL_DEB"
+    mobile_package="$VIBEOS_DEB_DIR/${VIBEOS_MOBILE_SHELL_DEB##*/}"
+    cp -f "$VIBEOS_MOBILE_SHELL_DEB" "$mobile_package"
+else
+    mobile_package="$VIBEOS_DEB_DIR/vibeos-mobile-shell_${VIBEOS_MOBILE_SHELL_VERSION}_arm64.deb"
+    if [[ ! -s "$mobile_package" ]]; then
+        for tool in git mmdebstrap bwrap unshare; do
+            command -v "$tool" >/dev/null 2>&1 || fail "Building VibeOS mobile shell needs host tool '$tool' (install mmdebstrap, qemu-user-static, and bubblewrap)"
+        done
+        [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] || \
+            fail "Building VibeOS mobile shell needs qemu-aarch64 binfmt (install and enable qemu-user-static)"
+        if [[ ! -d "$VIBEOS_SOURCE_DIR/.git" ]]; then
+            git clone --depth 1 --branch "$VIBEOS_TAG" https://github.com/pulpoff/vibeos.git "$VIBEOS_SOURCE_DIR"
+        fi
+        [[ "$(git -C "$VIBEOS_SOURCE_DIR" describe --tags --exact-match 2>/dev/null || true)" == "$VIBEOS_TAG" ]] \
+            || fail "Cached VibeOS source is not the expected tag $VIBEOS_TAG: $VIBEOS_SOURCE_DIR"
+
+        echo "🔨 Building GNOME Shell mobile from VibeOS ${VIBEOS_TAG} source (this may take hours)..."
+        mkdir -p "$VIBEOS_BUILD_OUT/work" "$VIBEOS_BUILD_OUT/debs"
+        VIBEOS_OUT="$VIBEOS_BUILD_OUT" "$VIBEOS_SOURCE_DIR/image/build-chroot.sh" \
+            "$VIBEOS_BUILD_OUT/work/build-chroot"
+        VIBEOS_OUT="$VIBEOS_BUILD_OUT" "$VIBEOS_SOURCE_DIR/image/build-mobile.sh" \
+            "$VIBEOS_BUILD_OUT/gnome-mobile.tar"
+        VIBEOS_OUT="$VIBEOS_BUILD_OUT" "$VIBEOS_SOURCE_DIR/image/build-mobile-deb.sh" \
+            "$VIBEOS_BUILD_OUT/gnome-mobile.tar" "$VIBEOS_MOBILE_SHELL_VERSION" "$VIBEOS_BUILD_OUT/debs"
+        mobile_packages=("$VIBEOS_BUILD_OUT/debs"/vibeos-mobile-shell_*_arm64.deb)
+        (( ${#mobile_packages[@]} == 1 )) || fail "VibeOS mobile shell source build did not produce exactly one arm64 .deb"
+        cp -f "${mobile_packages[0]}" "$mobile_package"
+    fi
+fi
+
+[[ "$(dpkg-deb -f "$mobile_package" Package)" == "vibeos-mobile-shell" ]] \
+    || fail "Mobile shell package has the wrong package name: $mobile_package"
+[[ "$(dpkg-deb -f "$mobile_package" Architecture)" == "arm64" ]] \
+    || fail "VibeOS mobile shell package must target arm64: $mobile_package"
+[[ "$(dpkg-deb -f "$mobile_package" Version)" == "$VIBEOS_MOBILE_SHELL_VERSION" ]] \
+    || fail "VibeOS mobile shell version mismatch: expected $VIBEOS_MOBILE_SHELL_VERSION"
+cp -f "$mobile_package" "$VIBEOS_DEB_DIR/"
+
+install -d -m 0755 "$ROOTFS/tmp/vibeos-debs"
+cp -v "$VIBEOS_DEB_DIR"/*.deb "$ROOTFS/tmp/vibeos-debs/"
+DEBIAN_FRONTEND=noninteractive chroot "$ROOTFS" bash -c '
+apt-get install -y --no-install-recommends /tmp/vibeos-debs/*.deb
+apt-mark hold libmutter-51-0 gir1.2-mutter-51 mutter-common mutter-common-bin
+apt-get purge -y sddm
+rm -rf /tmp/vibeos-debs
 '
-
-install -d -m 0755 "$ROOTFS/etc/denial"
-cat > "$ROOTFS/etc/denial/session.conf" <<'EOF'
-DENIAL_SHELL_PROFILE=mobile
-export XMODIFIERS=@im=fcitx GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx
-EOF
-chmod 0644 "$ROOTFS/etc/denial/session.conf"
-
-install -d -m 0755 "$ROOTFS/etc/environment.d"
-cat > "$ROOTFS/etc/environment.d/70-spacewar-input-method.conf" <<'EOF'
-XMODIFIERS=@im=fcitx
-GTK_IM_MODULE=fcitx
-QT_IM_MODULE=fcitx
-EOF
 
 # ==============================================================================
 # 4.5 Create Desktop User ("user", non-root) Before Droidloom Installation
@@ -362,22 +446,27 @@ printf 'console=ttyMSM0,115200 earlycon loglevel=7 root=UUID=%s rw rootwait\n' "
 printf 'UUID=%s / ext4 defaults,x-systemd.growfs 0 1\n' "$FILESYSTEM_UUID" > "$ROOTFS/etc/fstab"
 chmod 0644 "$ROOTFS/etc/kernel/cmdline" "$ROOTFS/etc/fstab"
 
-# SDDM autologin into Denial session (no physical keyboard on phone boot)
-install -d -m 0755 "$ROOTFS/etc/sddm.conf.d"
-cat > "$ROOTFS/etc/sddm.conf.d/zz-spacewar-autologin.conf" <<EOF
-[Autologin]
-User=${USERNAME}
-Session=denial.desktop
-Relogin=true
+# GDM automatic login into the VibeOS session (no physical keyboard on phone boot)
+cat > "$ROOTFS/etc/gdm3/daemon.conf" <<EOF
+[daemon]
+AutomaticLoginEnable=True
+AutomaticLogin=${USERNAME}
 EOF
-chmod 0644 "$ROOTFS/etc/sddm.conf.d/zz-spacewar-autologin.conf"
+chmod 0644 "$ROOTFS/etc/gdm3/daemon.conf"
+install -d -m 0755 "$ROOTFS/var/lib/AccountsService/users"
+cat > "$ROOTFS/var/lib/AccountsService/users/${USERNAME}" <<'EOF'
+[User]
+SystemAccount=false
+XSession=vibeos
+EOF
+chmod 0600 "$ROOTFS/var/lib/AccountsService/users/${USERNAME}"
 
 chroot "$ROOTFS" /bin/bash -euxc "
 echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen
 locale-gen
 echo 'LANG=en_US.UTF-8' > /etc/locale.conf
 
-systemctl enable ssh NetworkManager systemd-networkd systemd-resolved sddm
+systemctl enable ssh NetworkManager systemd-networkd systemd-resolved gdm3
 systemctl enable bluetooth power-profiles-daemon avahi-daemon
 systemctl enable spacewar-usb-reprobe.service spacewar-usb-gadget.service spacewar-audio-reprobe.service spacewar-s2idle.service
 systemctl enable rmtfs tqftpserv ModemManager pd-mapper || true
