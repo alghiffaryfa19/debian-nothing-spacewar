@@ -283,8 +283,10 @@ else
         for tool in git mmdebstrap bwrap unshare; do
             command -v "$tool" >/dev/null 2>&1 || fail "Building VibeOS mobile shell needs host tool '$tool' (install mmdebstrap, qemu-user-static, and bubblewrap)"
         done
-        [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] || \
-            fail "Building VibeOS mobile shell needs qemu-aarch64 binfmt (install and enable qemu-user-static)"
+        if [[ "$HOST_ARCH" != "aarch64" ]]; then
+            [[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] || \
+                fail "Cross-building VibeOS mobile shell needs qemu-aarch64 binfmt (install and enable qemu-user-static)"
+        fi
         if [[ ! -d "$VIBEOS_SOURCE_DIR/.git" ]]; then
             git clone --depth 1 --branch "$VIBEOS_TAG" https://github.com/pulpoff/vibeos.git "$VIBEOS_SOURCE_DIR"
         fi
