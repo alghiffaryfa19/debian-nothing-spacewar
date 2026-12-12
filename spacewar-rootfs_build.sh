@@ -330,7 +330,9 @@ fi
     || fail "VibeOS mobile shell package must target arm64: $mobile_package"
 [[ "$(dpkg-deb -f "$mobile_package" Version)" == "$VIBEOS_MOBILE_SHELL_VERSION" ]] \
     || fail "VibeOS mobile shell version mismatch: expected $VIBEOS_MOBILE_SHELL_VERSION"
-cp -f "$mobile_package" "$VIBEOS_DEB_DIR/"
+if [[ "$(dirname -- "$mobile_package")" != "$VIBEOS_DEB_DIR" ]]; then
+    cp -f "$mobile_package" "$VIBEOS_DEB_DIR/"
+fi
 
 install -d -m 0755 "$ROOTFS/tmp/vibeos-debs"
 cp -v "$VIBEOS_DEB_DIR"/*.deb "$ROOTFS/tmp/vibeos-debs/"
